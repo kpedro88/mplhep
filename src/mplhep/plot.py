@@ -95,15 +95,44 @@ def soft_update_kwargs(kwargs, mods, rc=True):
 def _get_next_prop_cycle(ax: mpl.axes.Axes, kwargs: dict[str, Any]) -> dict[str, Any]:
     """
     Retrieve the next set of properties from the Axes property cycler.
-    Advances the cycler if defaults are needed for the given kwargs.
-    """
-    # Filter out None values to treat them as "not provided"
-    clean_kwargs = {k: v for k, v in kwargs.items() if v is not None}
 
-    # mpl >= 3.11: get_next_color is the standard path for advancing the prop cycler
+    Returns the *full* next entry of the property cycle (e.g. ``color``,
+    ``linestyle``, ``linewidth``, ...), not just the color, so that all cycled
+    properties are propagated to the histogram (see scikit-hep/mplhep#704).
+
+    The cycler is only advanced when at least one of its properties is absent
+    (or ``None``) in ``kwargs``, matching matplotlib's own behaviour in
+    ``Axes.plot``. Properties already set by the user in ``kwargs`` take
+    precedence and are left for the caller to keep.
+    """
+    lines = ax._get_lines  # type: ignore[attr-defined]
+
+    # mpl >= 3.11: the prop cycle lives on a ``_PropCycle`` helper exposing
+    # ``getdefaults(kw)``, which returns the full next entry and advances the
+    # cycle when a cycled property is missing from ``kw``.
+    prop_cycle = getattr(lines, "_prop_cycle", None)
+    if prop_cycle is not None and hasattr(prop_cycle, "getdefaults"):
+        try:
+            return dict(prop_cycle.getdefaults(kwargs))
+        except (AttributeError, TypeError):
+            pass
+
+    # mpl < 3.11: ``_process_plot_var_args`` exposes ``_getdefaults(ignore, kw)``
+    # (note the argument order) with the same "return full entry, advance when
+    # needed" semantics.
+    getdefaults = getattr(lines, "_getdefaults", None)
+    if getdefaults is not None:
+        try:
+            return dict(getdefaults(set(), kwargs))
+        except (AttributeError, TypeError):
+            pass
+
+    # Fallback: advance the cycler by color only (previous behaviour). Better to
+    # propagate at least the color than to raise if matplotlib's internals change.
+    clean_kwargs = {k: v for k, v in kwargs.items() if v is not None}
     if clean_kwargs.get("color") is None:
         try:
-            return {"color": ax._get_lines.get_next_color()}  # type: ignore[attr-defined]
+            return {"color": lines.get_next_color()}
         except AttributeError:
             return {}
     return {}
